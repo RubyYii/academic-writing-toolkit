@@ -121,6 +121,11 @@ printing `63.5\%` — and the relation is recorded, never inferred. Report
 `number-not-in-manuscript` and `scope-missing` as **Critical**;
 `unledgered-number` is a coverage list, not a finding. An empty ledger exits 2.
 
+Keep minus signs with the number in both columns. Use a complete numeric
+token in the locator. Markdown headings separate passages and a literal
+percent sign leaves the rest of the line in view. In TeX, escape a printed
+percent sign as `\%`. The optional `copies` column counts reporting sentences.
+
 `scope` is matched literally: pick a token the correct sentences contain, or
 `-`. On a real manuscript the first token tried flagged two sentences that carry
 the scope in other words; `technique` passed both.
@@ -178,6 +183,9 @@ writes nothing. Nothing to examine exits 2.
    `--allow-empty` accepts an empty workspace on purpose. An empty `findings`
    list is only a result when `corpus_files` and `sentences_checked` say
    something was read.
+   Report `notes-ambiguous` as **High**. Resolve competing sources before
+   judging quotes or pages. Keep year suffixes consistent across citations,
+   notes and PDF names (for example, `smith2024b.pdf`).
    Report `quote-not-in-source` and `page-mismatch` as **High** — a quoted
    span that is not verbatim in the source's notes or PDF, or a page that the
    source contradicts — and `notes-missing` as **Medium**. `low-overlap` is

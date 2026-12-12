@@ -36,7 +36,7 @@ jobs:
           node scripts/setup.mjs doctor
           git diff --exit-code
       - name: Catalogue truth, the notes contract, the fidelity audit and the workspace scaffold
-        run: node --test scripts/test-catalogue.mjs scripts/test-notes-lint.mjs scripts/test-citation-fidelity.mjs scripts/test-scaffold.mjs
+        run: node --test scripts/test-catalogue.mjs scripts/test-notes-lint.mjs scripts/test-citation-fidelity.mjs scripts/test-number-ledger.mjs scripts/test-scaffold.mjs
   global-skills:
     name: Global skills (${{ matrix.os }}, Python ${{ matrix.python }})
     strategy:
@@ -94,4 +94,4 @@ jobs:
       - name: Regression suite, including validators of bundles retired under archive/skills/
         run: make test-all
       - name: Catalogue truth, the notes contract, the fidelity audit and the workspace scaffold
-        run: node --test scripts/test-catalogue.mjs scripts/test-notes-lint.mjs scripts/test-citation-fidelity.mjs scripts/test-scaffold.mjs
+        run: node --test scripts/test-catalogue.mjs scripts/test-notes-lint.mjs scripts/test-citation-fidelity.mjs scripts/test-number-ledger.mjs scripts/test-scaffold.mjs

@@ -78,24 +78,59 @@ from pathlib import Path
 
 COLUMNS = ["printed", "in_artifact", "scope", "artifact", "locator"]
 OPTIONAL = ["copies"]
-# A reported number: a decimal, a percentage or an integer of two digits or
-# more. Single digits are almost always prose ("the three requirements") and
-# would drown the coverage list.
-# A number written with thousands separators (4,207; LaTeX 4{,}207) is one number: read digit by digit it became
-# "207", a value the manuscript never reports.
-# A number ends where neither a word character nor a "." followed by a digit
-# comes next, so the full stop after a sentence-final number does not hide it.
-END = r"(?![\w]|\.\d)"
-REPORTED = re.compile(r"(?<![\w.,])(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+\.\d+|\d{2,})" + END)
+# Consume a whole token once. Searching independently for 2.07, for example,
+# also matched -2.07. An adjacent dash in 24-36 is a separator, not a sign.
+START = r"(?<![\w.])"
+SIGN = r"(?:[+−-][ \t]*)?"
+GROUPED = r"\d{1,3}(?:(?:,|\{,\})\d{3})+(?:\.\d+)?"
+PLAIN = r"(?:\d+(?:\.\d+)?|\.\d+)"
+END = r"(?:[eE][+−-]?\d+)?(?!\w|\.\d)"
+NUMBER = re.compile(START + SIGN + rf"(?:{GROUPED}|{PLAIN})" + END)
+# In CSV, 20,340 is two fields unless quoted.
+CSV_NUMBER = re.compile(START + rf'(?:(?<="){SIGN}{GROUPED}|{SIGN}{PLAIN})' + END)
+
+
+def number_key(raw):
+    """Keep printed precision and grouping. ASCII and mathematical minus are equivalent."""
+    return re.sub(r"\s+", "", raw).replace("−", "-").replace("{,}", ",").lstrip("+")
+
+
+def numeric_values(text, pattern=NUMBER):
+    return {number_key(m.group()) for m in pattern.finditer(text)}
+
+
+def has_locator(text, locator, pattern):
+    """A literal match must also respect numeric boundaries at either edge."""
+    if not locator or locator not in text:
+        return False
+    left = pattern.match(locator) is not None
+    right = any(m.end() == len(locator) for m in pattern.finditer(locator))
+    if not left and not right:
+        return True
+    starts, ends = set(), set()
+    for token in pattern.finditer(text):
+        if left:
+            starts.add(token.start())
+        if right:
+            ends.add(token.end())
+    return any((not left or m.start() in starts) and (not right or m.end() in ends)
+               for m in re.finditer(re.escape(locator), text))
 
 
 def clean_tex(text):
     text = re.sub(r"(?m)(?<!\\)%.*$", "", text)
     text = re.sub(r"\\(?:label|ref|eqref|cite|citep|citet|input|include)\*?\{[^}]*\}", " ", text)
-    text = re.sub(r"\\(?:section|subsection|subsubsection|paragraph)\*?\{[^}]*\}", " ", text)
+    text = re.sub(r"\\(?:chapter|section|subsection|subsubsection|paragraph)\*?\{[^}]*\}", "\n\n", text)
     text = re.sub(r"\\(?:emph|textbf|textit|texttt|text)\{([^}]*)\}", r"\1", text)
-    text = text.replace("~", " ").replace("\\%", "%").replace("$", "").replace("{,}", ",")
-    return re.sub(r"\s+", " ", text)
+    return text.replace("~", " ").replace("\\%", "%").replace("$", "").replace("{,}", ",")
+
+
+def clean_markdown(text):
+    # A percentage is literal here. Keep the text following it on the same line.
+    text = re.sub(r"(?m)^ {0,3}#{1,6}(?:[ \t]+.*)?$", "\n\n", text)
+    text = re.sub(r"(?m)^ {0,3}[-+*][ \t]+", "\n\n", text)
+    text = re.sub(r"(?<!\w)(_{1,2})(?=\S)(.+?)(?<=\S)\1(?!\w)", r"\2", text)
+    return text.replace("\\%", "%").replace("$", "")
 
 
 def norm(text):
@@ -115,15 +150,20 @@ def sentences(base):
     """[(file, sentence)] over the manuscript prose."""
     out = []
     for path in source_files(base):
-        text = clean_tex(path.read_text(encoding="utf-8", errors="replace"))
-        for sentence in re.split(r"(?<=[.])\s+(?=[A-Z\\])", text):
-            if sentence.strip():
-                out.append((str(path.relative_to(base)), sentence.strip()))
+        clean = clean_tex if path.suffix.lower() == ".tex" else clean_markdown
+        text = clean(path.read_text(encoding="utf-8", errors="replace"))
+        for block in re.split(r"\n[ \t]*\n+", text):
+            block = re.sub(r"\s+", " ", block).strip()
+            for sentence in re.split(r'(?<=[.!?])\s+(?=[A-Z\\"“\d])', block):
+                if sentence:
+                    out.append((str(path.relative_to(base)), sentence))
     return out
 
 
 def governs(rel, globs):
     """Whether a prose file is one a ledger answers for: a path, a directory prefix, or a glob (* crosses /)."""
+    rel = rel.replace("\\", "/")
+    globs = (g.replace("\\", "/") for g in globs)
     return any(rel == g or rel.startswith(g.rstrip("/") + "/") or fnmatch.fnmatch(rel, g) for g in globs)
 
 
@@ -193,6 +233,9 @@ def main(argv=None):
     # supplement's count). With one ledger this is the rule it always was.
     own_sources = {lp: {(base / r["artifact"]).resolve() for r in rows if r["_ledger"] == lp} for lp in ledger_paths}
     every = prose
+    # Only prose admits a spaced range such as "24 - 36". Keep the original
+    # sentence intact for literal scope checks and the diagnostic excerpt.
+    values = {s: numeric_values(re.sub(r"(?<=\d)\s+-\s+(?=\d)", "–", s)) for _, s in every}
     prose = [(f, s) for f, s in every if (base / f).resolve() not in sources]
     read = {f for f, _ in every}
     for lp, globs in covers.items():
@@ -207,19 +250,25 @@ def main(argv=None):
         number = row["printed"].strip()
         in_artifact = row["in_artifact"].strip()
         scope = row["scope"].strip()
-        ledgered_numbers.add(number)
+        key = number_key(number)
+        ledgered_numbers.add(key)
 
         relation = None
         if number == in_artifact:
             relation = "identical"
+        elif key == number_key(in_artifact):
+            relation = "the same number with different typography"
         else:
             try:
-                bare = number.replace(",", "")
+                bare = key.replace(",", "")
                 printed_value = float(bare)
-                artifact_value = float(in_artifact.replace("{,}", "").replace(",", ""))
+                artifact_value = float(number_key(in_artifact).replace(",", ""))
                 # The prose prints the artifact's value to fewer decimals. Only exact rounding to the printed
                 # precision counts: 36.18 printed as 36.2 is a relation, printed as 36.1 is a finding.
                 places = len(bare.split(".")[1]) if "." in bare else 0
+                if printed_value < 0 < artifact_value or artifact_value < 0 < printed_value:
+                    # Percentage and rounding tolerances must never reverse a sign.
+                    raise ValueError("opposite signs")
                 if printed_value == artifact_value:
                     relation = "the same value, written with thousands separators"
                 elif artifact_value and abs(printed_value - artifact_value * 100) < 1e-6:
@@ -240,6 +289,8 @@ def main(argv=None):
         artifact = base / row["artifact"]
         if not artifact.is_file():
             artifact = row["_ledger"].parent / row["artifact"]
+        pattern = CSV_NUMBER if artifact.suffix.lower() == ".csv" else NUMBER
+        locator = norm(row["locator"])
         if not artifact.is_file():
             # The two places looked, relative to the base when they are under it: a caller that ran this on a copy of
             # a repository (the writing loop copies only the files its config lists) can tell a file left out of the
@@ -255,17 +306,16 @@ def main(argv=None):
                              "detail": f"artifact not found: {row['artifact']}"})
         else:
             text = norm(artifact.read_text(encoding="utf-8", errors="replace"))
-            locator = norm(row["locator"])
-            if not re.search(re.escape(locator) + (r"(?!\d|\.\d)" if locator[-1:].isdigit() else ""), text):
+            if not has_locator(text, locator, pattern):
                 findings.append({"kind": "locator-not-in-artifact", "location": where, "number": number,
                                  "detail": f'"{row["locator"][:70]}" is not verbatim in {row["artifact"]}'})
-        if in_artifact not in row["locator"]:
+        if number_key(norm(in_artifact)) not in numeric_values(locator, pattern):
             findings.append({"kind": "value-not-in-locator", "location": where, "number": number,
                              "detail": f'the locator "{row["locator"][:60]}" does not carry {in_artifact}'})
 
         mine, skip = covers.get(row["_ledger"]), own_sources[row["_ledger"]]
-        reporting = [(f, s) for f, s in every if (base / f).resolve() not in skip and (mine is None or governs(f, mine))
-                     and re.search(rf"(?<![\w.,]){re.escape(number)}" + END, s)]
+        reporting = [(f, s) for f, s in every if key in values[s] and (base / f).resolve() not in skip
+                     and (mine is None or governs(f, mine))]
         if not reporting:
             findings.append({"kind": "number-not-in-manuscript", "location": where, "number": number,
                              "detail": f"{number} is no longer reported anywhere in the manuscript"})
@@ -286,8 +336,9 @@ def main(argv=None):
 
     seen = set()
     for f, s in prose:
-        for m in REPORTED.finditer(s):
-            value = m.group(1)
+        for value in sorted(values[s]):
+            if re.fullmatch(r"-?\d", value):  # Explicit ledger rows still check single digits.
+                continue
             if value in ledgered_numbers or (f, value) in seen:
                 continue
             seen.add((f, value))

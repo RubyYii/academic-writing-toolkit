@@ -139,6 +139,8 @@ test('citation extractor is conservative: legislation-style parentheticals do no
 })
 
 test('parseNotesSource reads the Source line and nothing else', () => {
+  assert.deepEqual(parseNotesSource('**Source**: O’Neil, F. 2021b. Title.'), { surname: 'o’neil', year: '2021b' })
+  assert.deepEqual(extractCitations('Smith (2024a), (Smith, 2024b, p. 7) and (Smith, 2024a)').map(c => c.year).sort(), ['2024a', '2024b'])
   assert.deepEqual(parseNotesSource(CONFORMING), { surname: 'smith', year: '2024' })
   assert.equal(parseNotesSource('no source line here'), undefined)
 })

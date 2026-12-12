@@ -17,6 +17,7 @@
 //                         source PDF's text when one is present)
 //   page-mismatch         the sentence cites a page for a quote and the notes
 //                         (or PDF) place that quote on a different page
+//   notes-ambiguous       more than one note could be the cited source
 //   notes-missing         a citation with no lint-parseable notes file — the
 //                         same condition the NOTES_MISSING guard enforces
 //   low-overlap           EXPERIMENTAL: the sentence shares no content word
@@ -78,7 +79,7 @@ function chapterFiles(root) {
   return out
 }
 
-/** surname|year -> { file, text, parseable, pages: Map<normalizedQuote, page> } */
+/** Group by surname and calendar year. Resolve the full year, including its suffix, at lookup. */
 function notesIndex(root) {
   const dir = join(root, 'literature', 'reading_notes')
   const index = new Map()
@@ -92,7 +93,10 @@ function notesIndex(root) {
     for (const span of extractQuotedSpans(text)) {
       if (span.page !== undefined) pages.set(normalizeForMatch(span.quote), span.page)
     }
-    index.set(`${source.surname}|${source.year}`, {
+    const key = source.surname + '|' + source.year.slice(0, 4)
+    if (!index.has(key)) index.set(key, [])
+    index.get(key).push({
+      year: source.year,
       file: `literature/reading_notes/${name}`,
       text,
       parseable: !hasErrors(lintNotes(text)),
@@ -171,9 +175,17 @@ for (const rel of corpus) {
     const words = contentWords(sentence)
     for (const c of cites) {
       citationsChecked += 1
-      const key = `${c.surname}|${c.year}`
-      const source = notes.get(key)
+      const group = notes.get(c.surname + '|' + c.year.slice(0, 4)) ?? []
+      const matches = c.year.length === 4 ? group : group.filter(n => n.year === c.year)
       const loc = `${rel}: ${sentence.slice(0, 90)}${sentence.length > 90 ? '…' : ''}`
+      if (matches.length > 1) {
+        findings.push({ kind: 'notes-ambiguous', source: c.surname + ' ' + c.year, location: loc,
+          detail: 'Resolve duplicate notes or specify the year suffix before checking quotes and pages. Candidates include ' +
+            matches.map(n => n.file + ' (' + n.year + ')').join(', ') })
+        continue
+      }
+      // A single suffixed source still does not license a different citation key.
+      const source = matches.find(n => n.year === c.year)
       if (!source || !source.parseable) {
         findings.push({ kind: 'notes-missing', source: `${c.surname} ${c.year}`, location: loc,
           detail: source ? `${source.file} does not pass the notes lint` : 'no reading notes file for this source' })
@@ -216,7 +228,7 @@ for (const rel of corpus) {
   }
 }
 
-const hard = findings.filter((f) => f.kind === 'quote-not-in-source' || f.kind === 'page-mismatch')
+const hard = findings.filter((f) => ['quote-not-in-source', 'page-mismatch', 'notes-ambiguous'].includes(f.kind))
 
 // Checking nothing is not a pass. The corpus is chapters/**/*.md; a manuscript
 // kept elsewhere (a LaTeX paper's sections/*.tex with \cite) yields zero
@@ -255,7 +267,7 @@ const payload = {
   schema_version: SCHEMA_VERSION,
   base: base,
   corpus_files: corpus.length,
-  notes_sources_indexed: notes.size,
+  notes_sources_indexed: [...notes.values()].reduce((n, group) => n + group.length, 0),
   sentences_checked: sentencesChecked,
   citations_checked: citationsChecked,
   findings,
@@ -273,7 +285,7 @@ if (emitJson) {
   console.log(JSON.stringify(payload, null, 2))
 } else {
   console.log(`citation fidelity: ${citationsChecked} citation(s) in ${sentencesChecked} citing sentence(s) under ${base}`)
-  for (const kind of ['quote-not-in-source', 'page-mismatch', 'notes-missing', 'low-overlap']) {
+  for (const kind of ['quote-not-in-source', 'page-mismatch', 'notes-ambiguous', 'notes-missing', 'low-overlap']) {
     const group = findings.filter((f) => f.kind === kind)
     if (group.length === 0) continue
     console.log(`\n${kind}${kind === 'low-overlap' ? ' (experimental — not a finding)' : ''} (${group.length})`)

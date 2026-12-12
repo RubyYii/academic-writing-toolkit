@@ -6,8 +6,8 @@
 // Conservative author-year extraction: false positives block real writing, so
 // only unambiguous forms match; a missed citation fails open per citation.
 
-const PAREN_CITATION = /\(([A-Z][A-Za-z'’-]+)(?:\s+(?:and|&)\s+[A-Z][A-Za-z'’-]+)?,?\s+(\d{4})[a-z]?(?:,\s*p{1,2}\.?\s*[\d,\s–-]+)?\)/g
-const NARRATIVE_CITATION = /\b([A-Z][A-Za-z'’-]+)\s+\((\d{4})[a-z]?\)/g
+const PAREN_CITATION = /\(([A-Z][A-Za-z'’-]+)(?:\s+(?:and|&)\s+[A-Z][A-Za-z'’-]+)?,?\s+(\d{4}[a-z]?)(?:,\s*p{1,2}\.?\s*[\d,\s–-]+)?\)/g
+const NARRATIVE_CITATION = /\b([A-Z][A-Za-z'’-]+)\s+\((\d{4}[a-z]?)\)/g
 
 /** @returns {Array<{surname: string, year: string}>} deduplicated, lower-cased surnames */
 export function extractCitations(text) {
@@ -24,8 +24,8 @@ export function extractCitations(text) {
 
 /** Parse a notes file's `**Source**:` line into the source key parts. */
 export function parseNotesSource(text) {
-  const source = text.match(/^\*\*Source\*\*:\s*(.+)$/m)?.[1] ?? ''
+  const source = text.match(/^\*\*Source\*\*:[ \t]*(.+)$/m)?.[1] ?? ''
   const surname = source.match(/^([A-Za-z'’-]+)\s*,/)?.[1]?.toLowerCase()
-  const year = source.match(/\((\d{4})[a-z]?\)/)?.[1] ?? source.match(/\b(\d{4})\b/)?.[1]
+  const year = source.match(/\((\d{4}[a-z]?)\)/)?.[1] ?? source.match(/\b(\d{4}[a-z]?)\b/)?.[1]
   return surname && year ? { surname, year } : undefined
 }

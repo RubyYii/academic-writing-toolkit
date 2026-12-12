@@ -1,4 +1,4 @@
-// .claude/skills/audit/scripts/audit-citation-fidelity.mjs: the audit's four
+// .claude/skills/audit/scripts/audit-citation-fidelity.mjs: the audit's
 // findings pinned on temp workspaces, plus the honesty test — a citing
 // sentence that INVERTS its source in the source's own words, which the tool
 // is REQUIRED to pass without a finding, while its output states that limit.
@@ -76,6 +76,41 @@ function run(ws) {
   return { status: res.status, out: JSON.parse(res.stdout) }
 }
 const kinds = (out) => out.findings.map((f) => f.kind).sort()
+
+test('the cited year suffix selects the source independently of filename order', () => {
+  const phrase = 'the archive is not a neutral container of the past'
+  const a = notesFixture().replaceAll('(2024)', '(2024a)')
+  const b = notesFixture().replaceAll('(2024)', '(2024b)').replace(phrase, 'the archive profoundly shapes collective memory')
+  for (const [first, last] of [[a, b], [b, a]]) {
+    const ws = workspace('Smith (2024a) writes "' + phrase + '".\nThe archive is described as "' + phrase + '" (Smith, 2024b).', first)
+    writeFileSync(join(ws, 'literature', 'reading_notes', 'z_NOTES.md'), last)
+    const { status, out } = run(ws)
+    assert.equal(out.notes_sources_indexed, 2)
+    assert.equal(out.citations_checked, 2)
+    assert.deepEqual(kinds(out), ['quote-not-in-source'])
+    assert.equal(out.findings[0].source, 'smith 2024b')
+    assert.equal(status, 1)
+  }
+})
+
+test('duplicate keys and unsuffixed citations with competing sources block guessing', () => {
+  for (const suffixes of [['', ''], ['a', 'b'], ['', 'a']]) {
+    const [a, b] = suffixes.map(s => notesFixture().replaceAll('(2024)', '(2024' + s + ')'))
+    const ws = workspace('Smith (2024) discusses collective memory.', a)
+    writeFileSync(join(ws, 'literature', 'reading_notes', 'other_NOTES.md'), b)
+    const { status, out } = run(ws)
+    assert.deepEqual(kinds(out), ['notes-ambiguous'])
+    assert.match(out.findings[0].detail, /other_NOTES\.md/)
+    assert.match(out.findings[0].detail, /smith2024_NOTES\.md/)
+    assert.equal(status, 1)
+  }
+})
+
+test('a different suffix is missing evidence', () => {
+  const { out } = run(workspace('Smith (2024a) discusses archives.', notesFixture().replaceAll('(2024)', '(2024b)')))
+  assert.deepEqual(kinds(out), ['notes-missing'])
+  assert.equal(out.findings[0].source, 'smith 2024a')
+})
 
 test('a verbatim quote with the right page passes with no finding', () => {
   const { status, out } = run(workspace('Smith (2024) writes that "the archive is not a neutral container of the past" (p.12).\n'))
