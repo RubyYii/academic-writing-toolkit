@@ -34,6 +34,8 @@ the verbatim string in the artifact, so the binding can be re-read.
                              the row looks bound and binds nothing
   printed-artifact-mismatch  printed and in_artifact are neither equal nor the
                              same value as a proportion and a percentage
+  unit-mismatch              an optional literal unit is absent or differs
+                             in a reporting sentence or the source locator
   number-not-in-manuscript   the printed value is no longer reported; the row
                              is stale
   artifact-missing           the artifact is not on disk
@@ -76,15 +78,27 @@ import re
 import sys
 from pathlib import Path
 
+# Support direct execution, including python -I in a staged skill installation.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from awt_sentences import CJK, sentences as prose_sentences
+
 COLUMNS = ["printed", "in_artifact", "scope", "artifact", "locator"]
-OPTIONAL = ["copies"]
+OPTIONAL = ["copies", "unit"]
 # Consume a whole token once. Searching independently for 2.07, for example,
 # also matched -2.07. An adjacent dash in 24-36 is a separator, not a sign.
-START = r"(?<![\w.])"
+START = rf"(?:(?<![\w.])|(?<=[{CJK}]))"
 SIGN = r"(?:[+−-][ \t]*)?"
 GROUPED = r"\d{1,3}(?:(?:,|\{,\})\d{3})+(?:\.\d+)?"
 PLAIN = r"(?:\d+(?:\.\d+)?|\.\d+)"
-END = r"(?:[eE][+−-]?\d+)?(?!\w|\.\d)"
+# A suffix changes the permitted end, never the value returned by group().
+# Exact unit audit is separate and preserves case (e.g. mW and MW).
+UNITS = frozenset(("ns μs µs us ms s min h Hz kHz MHz GHz fps nm μm µm um mm cm m km "
+                   "μg µg ug mg g kg μL µL mL L B kB KB MB GB TB KiB MiB GiB TiB Mb Gb "
+                   "kbps Mbps Gbps W kW mW MW mV V mA A Pa kPa MPa K eV m/s km/h % °C").split())
+BOUNDARY = rf"(?:(?!\w|\.\d)|(?=[{CJK}]))"
+UNIT = "|".join(map(re.escape, sorted(UNITS, key=lambda u: (-len(u), u))))
+SUFFIX = re.compile(rf"[ \t\u00a0\u202f]*({UNIT}){BOUNDARY}(?![/·^²³])")
+END = rf"(?:[eE][+−-]?\d+)?(?=(?:(?:{UNIT}){BOUNDARY}(?![/·^²³])|{BOUNDARY}))"
 NUMBER = re.compile(START + SIGN + rf"(?:{GROUPED}|{PLAIN})" + END)
 # In CSV, 20,340 is two fields unless quoted.
 CSV_NUMBER = re.compile(START + rf'(?:(?<="){SIGN}{GROUPED}|{SIGN}{PLAIN})' + END)
@@ -99,13 +113,25 @@ def numeric_values(text, pattern=NUMBER):
     return {number_key(m.group()) for m in pattern.finditer(text)}
 
 
-def has_locator(text, locator, pattern):
+def carries_unit(text, pattern, key, unit, *, every=False):
+    observed = []
+    for token in pattern.finditer(text):
+        if number_key(token.group()) == key:
+            suffix = SUFFIX.match(text, token.end())
+            observed.append(suffix and suffix[1] == unit)
+    return bool(observed) and (all(observed) if every else any(observed))
+
+
+def has_locator(text, locator, pattern, *, ignore_case=False):
     """A literal match must also respect numeric boundaries at either edge."""
-    if not locator or locator not in text:
+    literal = re.compile(re.escape(locator), re.IGNORECASE if ignore_case else 0)
+    if not locator or not literal.search(text):
         return False
     left = pattern.match(locator) is not None
     right = any(m.end() == len(locator) for m in pattern.finditer(locator))
-    if not left and not right:
+    with_unit = any((m := SUFFIX.match(locator, token.end())) and m.end() == len(locator)
+                    for token in pattern.finditer(locator))
+    if not left and not right and not with_unit:
         return True
     starts, ends = set(), set()
     for token in pattern.finditer(text):
@@ -113,8 +139,12 @@ def has_locator(text, locator, pattern):
             starts.add(token.start())
         if right:
             ends.add(token.end())
-    return any((not left or m.start() in starts) and (not right or m.end() in ends)
-               for m in re.finditer(re.escape(locator), text))
+        if with_unit:
+            suffix = SUFFIX.match(text, token.end())
+            if suffix:
+                ends.add(suffix.end())
+    return any((not left or m.start() in starts) and (not (right or with_unit) or m.end() in ends)
+               for m in literal.finditer(text))
 
 
 def clean_tex(text):
@@ -152,11 +182,8 @@ def sentences(base):
     for path in source_files(base):
         clean = clean_tex if path.suffix.lower() == ".tex" else clean_markdown
         text = clean(path.read_text(encoding="utf-8", errors="replace"))
-        for block in re.split(r"\n[ \t]*\n+", text):
-            block = re.sub(r"\s+", " ", block).strip()
-            for sentence in re.split(r'(?<=[.!?])\s+(?=[A-Z\\"“\d])', block):
-                if sentence:
-                    out.append((str(path.relative_to(base)), sentence))
+        for sentence in prose_sentences(text):
+            out.append((str(path.relative_to(base)), re.sub(r"\s+", " ", sentence)))
     return out
 
 
@@ -185,6 +212,27 @@ def read_ledger(path):
     return rows
 
 
+def scope_rx(scope):
+    value = norm(scope)
+    return re.escape(value) + (r"(?!\d)" if value[-1:].isdigit() else "")
+
+
+def paired(rows, reporting, key):
+    """Only disambiguate a complete one-to-one set of exact, numeric scope phrases."""
+    if len(rows) < 2 or len(reporting) != len(rows):
+        return False
+    choices = []
+    for row in rows:
+        scope = row["scope"].strip()
+        if key not in numeric_values(scope) or row.get("copies", "").strip() not in ("", "-"):
+            return False
+        matched = [i for i, (_, s) in enumerate(reporting) if re.search(re.escape(scope) + (r"(?!\d)" if scope[-1:].isdigit() else ""), s)]
+        if len(matched) != 1:
+            return False
+        choices.extend(matched)
+    return len(set(choices)) == len(reporting)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--base-dir", default=".")
@@ -195,9 +243,25 @@ def main(argv=None):
                          "numbers are looked for, counted and scope-checked there only. A ledger named in none reads "
                          "every file. Unledgered numbers are looked for everywhere")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--pair-scopes", action="store_true",
+                    help="pair distinct exact scope phrases only for identical bindings with a unique full match")
+    ap.add_argument("--compact", action="store_true",
+                    help="show coverage reminders by file in text mode, preserving all hard findings")
     ap.add_argument("--pairs", action="store_true", help="print number/locator pairs for reading")
     ap.add_argument("--allow-empty", action="store_true")
+    anchors = ap.add_mutually_exclusive_group()
+    anchors.add_argument("--freeze-anchors", metavar="NEW_JSON",
+                         help="save local sentence anchors from a trusted version after a clean audit")
+    anchors.add_argument("--check-anchors", metavar="JSON",
+                         help="audit every numeric role in previously anchored sentences")
+    ap.add_argument("--anchor-sha256", help="optional trusted digest for --check-anchors")
     a = ap.parse_args(argv)
+    if a.anchor_sha256 is not None and (not a.check_anchors or not re.fullmatch("[0-9a-fA-F]{64}", a.anchor_sha256)):
+        ap.error("--anchor-sha256 requires --check-anchors and a 64-character SHA-256")
+    tracking = a.freeze_anchors is not None or a.check_anchors is not None
+    if tracking:
+        import awt_number_anchors as local
+        selected, anchor_sources = {}, []
     base = Path(a.base_dir).expanduser().resolve()
     ledger_paths = [Path(x).expanduser().resolve() for x in a.ledger]
     ledger_path = ledger_paths[0]
@@ -244,6 +308,13 @@ def main(argv=None):
             sys.exit(f"LEDGER_FILES_MATCH_NOTHING: {lp.name} answers for {', '.join(globs)}, and no prose file matches")
     findings, pairs = [], []
     ledgered_numbers = set()
+    siblings = {}
+    paired_rows = []
+    if a.pair_scopes:
+        for row in rows:
+            binding = tuple(row.get(k, "") for k in ("_ledger", "artifact", "locator", "printed", "in_artifact", "unit"))
+            siblings.setdefault(binding, []).append(row)
+            row["_binding"] = binding
 
     for row in rows:
         where = f"{row['_ledger'].name}:{row['line']}"
@@ -290,7 +361,18 @@ def main(argv=None):
         if not artifact.is_file():
             artifact = row["_ledger"].parent / row["artifact"]
         pattern = CSV_NUMBER if artifact.suffix.lower() == ".csv" else NUMBER
-        locator = norm(row["locator"])
+        unit = row.get("unit", "").strip()
+        if unit == "-":
+            unit = ""
+        if unit and unit not in UNITS:
+            ap.error(f"{where}: unsupported literal unit {unit!r}")
+        # Preserve SI prefixes in both the artifact and the locator.
+        typed_locator = any(SUFFIX.match(row["locator"], token.end())
+                            for token in pattern.finditer(row["locator"]))
+        # Never lowercase the artifact before tokenising it: Hz, GB and mW are case sensitive.
+        def normalise(value):
+            return re.sub(r"\s+", " ", value).strip()
+        locator = normalise(row["locator"])
         if not artifact.is_file():
             # The two places looked, relative to the base when they are under it: a caller that ran this on a copy of
             # a repository (the writing loop copies only the files its config lists) can tell a file left out of the
@@ -305,17 +387,30 @@ def main(argv=None):
                              "artifact": row["artifact"], "tried": tried,
                              "detail": f"artifact not found: {row['artifact']}"})
         else:
-            text = norm(artifact.read_text(encoding="utf-8", errors="replace"))
-            if not has_locator(text, locator, pattern):
+            text = normalise(artifact.read_text(encoding="utf-8", errors="replace"))
+            if not has_locator(text, locator, pattern, ignore_case=not (unit or typed_locator)):
                 findings.append({"kind": "locator-not-in-artifact", "location": where, "number": number,
                                  "detail": f'"{row["locator"][:70]}" is not verbatim in {row["artifact"]}'})
-        if number_key(norm(in_artifact)) not in numeric_values(locator, pattern):
+        if number_key(normalise(in_artifact)) not in numeric_values(locator, pattern):
             findings.append({"kind": "value-not-in-locator", "location": where, "number": number,
                              "detail": f'the locator "{row["locator"][:60]}" does not carry {in_artifact}'})
 
         mine, skip = covers.get(row["_ledger"]), own_sources[row["_ledger"]]
         reporting = [(f, s) for f, s in every if key in values[s] and (base / f).resolve() not in skip
                      and (mine is None or governs(f, mine))]
+        if tracking:
+            anchor_sources.append((row["artifact"], artifact))
+            for file, sentence in reporting:
+                selected.setdefault((file, sentence), set()).add(where)
+        if unit:
+            if not carries_unit(locator, pattern, number_key(in_artifact), unit, every=True):
+                findings.append({"kind": "unit-mismatch", "location": where, "number": number,
+                                 "detail": f"expected {in_artifact} {unit} in the locator"})
+            for f, s in reporting:
+                prose_line = re.sub(r"(?<=\d)\s+-\s+(?=\d)", "–", s)
+                if not carries_unit(prose_line, NUMBER, key, unit, every=True):
+                    findings.append({"kind": "unit-mismatch", "location": f, "number": number,
+                                     "detail": f"{where} expects {number} {unit}: {s[:90]}"})
         if not reporting:
             findings.append({"kind": "number-not-in-manuscript", "location": where, "number": number,
                              "detail": f"{number} is no longer reported anywhere in the manuscript"})
@@ -326,9 +421,11 @@ def main(argv=None):
                                  "detail": f"{number} is reported in {len(reporting)} sentence(s), the ledger records "
                                            f"{want}: a copy was changed, added or cut"})
         if reporting and scope and scope != "-":
-            scope_rx = re.escape(norm(scope)) + (r"(?!\d)" if norm(scope)[-1:].isdigit() else "")
+            linked = a.pair_scopes and paired(siblings[row["_binding"]], reporting, key)
+            if linked:
+                paired_rows.append(where)
             for f, s in reporting:
-                if not re.search(scope_rx, norm(s)):
+                if not linked and not re.search(scope_rx(scope), norm(s)):
                     findings.append({"kind": "scope-missing", "location": f, "number": number,
                                      "detail": f'reports {number} without "{scope}", which it is only true within: {s[:90]}'})
         pairs.append({"printed": number, "in_artifact": in_artifact, "relation": relation,
@@ -345,10 +442,34 @@ def main(argv=None):
             findings.append({"kind": "unledgered-number", "prompt": True, "location": f, "number": value,
                              "detail": f"reported with no ledger row: {s[:90]}"})
 
-    hard_kinds = {"locator-not-in-artifact", "value-not-in-locator", "printed-artifact-mismatch",
+    grouped = {}
+    for finding in findings:
+        if finding["kind"] == "unledgered-number":
+            grouped.setdefault(finding["location"], []).append(finding["number"])
+    hard_kinds = {"unit-mismatch", "locator-not-in-artifact", "value-not-in-locator", "printed-artifact-mismatch",
                   "number-not-in-manuscript", "artifact-missing", "scope-missing", "copies-changed"}
     hard = [f for f in findings if f["kind"] in hard_kinds]
     nothing = not rows
+    anchor_report = None
+    if tracking:
+        anchor_issues = []
+        try:
+            inputs = local.fingerprints(ledger_paths, covers, anchor_sources)
+            index = local.contexts(every, selected, NUMBER, number_key)
+            if a.freeze_anchors is not None:
+                if hard or nothing:
+                    raise ValueError("freeze requires a nonempty ledger and no blocking findings")
+                anchor_report = local.freeze(a.freeze_anchors, inputs, index)
+            else:
+                anchor_report, anchor_issues = local.compare(a.check_anchors, inputs, index, a.anchor_sha256)
+        except (OSError, ValueError, TypeError, RecursionError) as exc:
+            anchor_report = {"mode": "blocked"}
+            anchor_issues = [dict(kind="anchor-invalid", location=ledger_path.name,
+                                  number="-", status="unverified", detail=str(exc))]
+        anchor_report["changes"] = sum(f["status"] == "changed" for f in anchor_issues)
+        anchor_report["unverified"] = sum(f["status"] == "unverified" for f in anchor_issues)
+        findings.extend(anchor_issues)
+        hard.extend(anchor_issues)
     payload = {
         "schema_version": 1,
         "base": str(base),
@@ -358,6 +479,8 @@ def main(argv=None):
         "prose_sentences": len(prose),
         "ledger_rows": len(rows),
         "findings": findings,
+        "paired_scope_rows": paired_rows,
+        "coverage_groups": [{"file": path, "numbers": values} for path, values in grouped.items()],
         "hard_finding_count": len(hard),
         "unledgered_count": sum(1 for f in findings if f["kind"] == "unledgered-number"),
         "nothing_checked": nothing,
@@ -367,6 +490,8 @@ def main(argv=None):
             "scope": "matched literally: a sentence that carries the scope in other words is flagged, so the token has to be one the correct sentences contain",
         },
     }
+    if tracking:
+        payload["anchors"] = anchor_report
     if a.json:
         print(json.dumps(payload, indent=2, ensure_ascii=False))
     else:
@@ -375,16 +500,26 @@ def main(argv=None):
         print(f"number ledger: {len(rows)} row(s) against {len(prose)} sentence(s) under {base}")
         print(f"coverage: {len(rows)} of {covered} reported number(s) carry a row; "
               f"{unledgered} do not, and nothing here checks them")
-        for kind in ["locator-not-in-artifact", "value-not-in-locator", "printed-artifact-mismatch",
+        if paired_rows:
+            print(f"paired scopes for {len(paired_rows)} rows with unique literal matches")
+        if a.compact:
+            for filename, numbers in grouped.items():
+                print(f"  {filename} · {len(numbers)} unledgered numbers (review): {', '.join(numbers)}")
+        if tracking:
+            print("anchors:", json.dumps(anchor_report, ensure_ascii=False))
+        for kind in ["anchor-invalid", "anchor-input-changed", "anchor-number-changed",
+                     "anchor-context-unresolved", "anchor-context-added", "unit-mismatch", "locator-not-in-artifact", "value-not-in-locator", "printed-artifact-mismatch",
                      "number-not-in-manuscript", "artifact-missing", "scope-missing", "copies-changed",
                      "unledgered-number"]:
+            if a.compact and kind == "unledgered-number":
+                continue
             group = [f for f in findings if f["kind"] == kind]
             if not group:
                 continue
             print(f"\n{kind}{' (prompt, not a finding)' if group[0].get('prompt') else ''} ({len(group)})")
-            for f in group[:40]:
+            for f in (group[:40] if group[0].get("prompt") else group):
                 print(f"  {f['location']}  [{f['number']}]\n    {f['detail']}")
-            if len(group) > 40:
+            if group[0].get("prompt") and len(group) > 40:
                 print(f"  … {len(group) - 40} more")
         if nothing:
             print("\nNOTHING CHECKED: no ledger row. This is not a pass.")

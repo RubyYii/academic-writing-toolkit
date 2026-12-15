@@ -35,8 +35,22 @@ repair:  ## Apply idempotent fixes for issues doctor flags
 
 test:  ## Run the regression suite on live surfaces
 	@bash scripts/test.sh
+	@python3 -B -X utf8 scripts/test-evidence.py
+	@python3 -B -X utf8 scripts/test-contributions.py
+	@python3 -B -X utf8 scripts/test-relations.py
+	@python3 -B -X utf8 scripts/test-postreview.py
+	@python3 -B -X utf8 scripts/test-reader-repair.py
+	@python3 -B -X utf8 scripts/test-meaning-review.py
+	@python3 -B -X utf8 scripts/test-local-final.py
 	@node --test scripts/test-catalogue.mjs scripts/test-notes-lint.mjs scripts/test-citation-fidelity.mjs scripts/test-number-ledger.mjs scripts/test-scaffold.mjs
 
 test-all:  ## The suite plus validators of bundles retired under archive/skills/
 	@AWT_TEST_RETIRED=1 bash scripts/test.sh
+	@python3 -B -X utf8 scripts/test-evidence.py
+	@python3 -B -X utf8 scripts/test-contributions.py
+	@python3 -B -X utf8 scripts/test-relations.py
+	@python3 -B -X utf8 scripts/test-postreview.py
+	@python3 -B -X utf8 scripts/test-reader-repair.py
+	@python3 -B -X utf8 scripts/test-meaning-review.py
+	@python3 -B -X utf8 scripts/test-local-final.py
 	@node --test scripts/test-catalogue.mjs scripts/test-notes-lint.mjs scripts/test-citation-fidelity.mjs scripts/test-number-ledger.mjs scripts/test-scaffold.mjs

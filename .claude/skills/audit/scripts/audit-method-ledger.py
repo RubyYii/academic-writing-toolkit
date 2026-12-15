@@ -47,6 +47,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+# Support direct execution, including python -I in a staged skill installation.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from awt_sentences import EAST_ASIAN, sentences as prose_sentences
+
 VERDICTS = ("match", "partial", "mismatch", "unlocated", "author", "none", "retired")
 OPEN = ("mismatch", "unlocated")
 NOTE_FLAGS = r"未标|没标|说过头|not marked|unlabell?ed|overclaim|post[- ]hoc"
@@ -125,8 +129,9 @@ def body(t):
 
 def split_sentences(t):
     t = re.sub(r"\\begin\{(figure|table)\*?\}.*?\\end\{\1\*?\}", " ", t, flags=re.S)
-    t = body(t)
-    return [s for s in re.split(r"(?<=[.?!])\s+(?=[A-Z\\])", t) if len(s.split()) >= 4]
+    # Preserve paragraph boundaries until after headings and comments have been removed.
+    t = strip_headings(re.sub(r"(?m)(?<!\\)%.*$", "", t))
+    return [norm(s) for s in prose_sentences(t) if EAST_ASIAN.search(s) or len(s.split()) >= 4]
 
 
 class GitSource:
@@ -534,9 +539,9 @@ def audit(a):
                 errors.append(("bad-verdict", rid, f"retired 要带删去它的提交号，且提交要在仓里：{verdict[:40]}"))
             if sentence and ck.sentence_present(loc, sentence):
                 errors.append(("retired-but-present", rid, loc))
-                vouching.append(sentence)
+                vouching.append((loc.split(":")[0], sentence))
             continue
-        vouching.append(sentence)
+        vouching.append((loc.split(":")[0], sentence))
         if not ck.sentence_present(loc, sentence):
             errors.append(("sentence-changed", rid, loc))
         if (r.get("claim_type") or "").strip() == "none":
@@ -569,11 +574,11 @@ def audit(a):
                 errors.append(("pointer-missing", rid, "commit:" + sha))
     if not with_pointer:
         raise Stop("台账里没有一行带可检查的出处，不把这当成通过")
-    ledgered = [body(s) for s in vouching]
     for f in a.full:
         raw = ck.tree.read(f)
         if raw is None:
             raise Stop(f"要全覆盖的文件不在：{f}")
+        ledgered = [body(text) for path, text in vouching if Path(path) == Path(f)]
         for s in split_sentences(raw.decode("utf-8", "replace")):
             if not any(x and (s in x or x in s) for x in ledgered):
                 errors.append(("unledgered", f, s[:70]))

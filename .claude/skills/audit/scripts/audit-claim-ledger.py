@@ -95,8 +95,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+# Support direct execution, including python -I in a staged skill installation.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from awt_sentences import CITE, sentences as prose_sentences
+
 COLUMNS = ["claim", "cite_key", "snippet", "source_file", "level"]
-OPTIONAL = ["read", "version"]
+OPTIONAL = ["read", "version", "source_start", "source_sha256"]
 LEVELS = {"fulltext", "abstract-only", "metadata"}
 # Verbs that make a citing sentence a claim about its source rather than a
 # credit line ("we use X~\cite{y}").
@@ -127,7 +131,6 @@ POINTING = re.compile(
     r"|these (?:benchmarks|studies|works))\b", re.I)
 HEDGE = ["expected", "may", "might", "can", "could", "some", "many", "often", "typically", "likely",
          "possibly", "approximately", "about", "partly", "partially", "only", "largely", "mostly"]
-CITE = re.compile(r"\\[a-zA-Z]*cite[a-zA-Z]*\*?(?:\[[^\]]*\])*\{([^}]*)\}")
 
 
 def clean_tex(text):
@@ -136,7 +139,7 @@ def clean_tex(text):
     text = re.sub(r"\\(?:section|subsection|subsubsection|paragraph)\*?\{[^}]*\}", " ", text)
     text = re.sub(r"\\(?:emph|textbf|textit|texttt|text)\{([^}]*)\}", r"\1", text)
     text = text.replace("~", " ").replace("--", "-").replace("\\%", "%")
-    return re.sub(r"\s+", " ", text)
+    return text
 
 
 def norm(text):
@@ -153,22 +156,15 @@ def tex_files(base):
 
 
 def split_cited(text):
-    """[(sentence, keys)] for every sentence of `text` that carries a \\cite."""
-    out = []
-    for sentence in re.split(r"(?<=[.])\s+(?=[A-Z\\])", clean_tex(text)):
-        keys = [k.strip() for group in CITE.findall(sentence) for k in group.split(",") if k.strip()]
-        if keys:
-            out.append((sentence.strip(), keys))
-    return out
+    return [(s, keys) for s, keys in split_all(text) if keys]
 
 
 def split_all(text):
-    """Every sentence of `text`, with its keys (empty when it cites nothing)."""
+    """Use exactly the same boundaries for coverage, citations and the change gate."""
     out = []
-    for sentence in re.split(r"(?<=[.])\s+(?=[A-Z\\])", clean_tex(text)):
+    for sentence in prose_sentences(clean_tex(text)):
         keys = [k.strip() for group in CITE.findall(sentence) for k in group.split(",") if k.strip()]
-        if sentence.strip():
-            out.append((sentence.strip(), keys))
+        out.append((sentence, keys))
     return out
 
 
@@ -211,9 +207,9 @@ def sentences_at_ref(base, ref, also=(), every=False):
         sys.exit(f"GATE_BAD_REF: {ref} is not a commit in {root}")
     before = set()
     for path, _ in manuscript_files(base, also):
-        rel = path.resolve().relative_to(root)
+        rel = path.resolve().relative_to(root).as_posix()
         shown = subprocess.run(["git", "-C", str(root), "show", f"{ref}:{rel}"],
-                               capture_output=True, text=True)
+                               capture_output=True, encoding="utf-8", errors="replace")
         if shown.returncode:
             continue
         before.update(norm(s) for s, _ in (split_all if every else split_cited)(shown.stdout))
@@ -305,6 +301,57 @@ def read_ledger(path):
     return rows
 
 
+def export_evidence(path, rows, sentences, findings):
+    """Preserve observed citation keys separately from proposed evidence links.
+
+    Never let one occurrence stand in for multiple different contexts. Export
+    plain local text only. A new review packet cannot change the audit result.
+    """
+    from hashlib import sha256
+
+    grouped = {}
+    for row in rows:
+        grouped.setdefault(norm(row["claim"]), []).append(row)
+    if not grouped:
+        raise ValueError("no claim rows to export")
+    items = []
+    identities = {}
+    for text, group in grouped.items():
+        matches = [(f, s, keys) for f, s, keys in sentences if text and text in norm(s)]
+        if len(matches) != 1:
+            raise ValueError(f"expected one citing sentence per claim, found {len(matches)}: {text[:60]}")
+        file, sentence, keys = matches[0]
+        evidence, origin = {}, {}
+        for r in group:
+            key = r["cite_key"]
+            if not key or not r["snippet"].strip():
+                raise ValueError("empty key or snippet")
+            record = {"file": Path(r["source_file"]).name, "level": r["level"], "version": r["version"],
+                      "ledger": r["_ledger"].name, "row": r["line"]}
+            context = r.get("_context")
+            excerpt = r["snippet"]
+            if context:
+                record["context"] = context
+                if "file" in context:
+                    record["file"] = context["file"]
+                identity = (record["file"], r["version"], context.get("sha256"))
+                if identities.setdefault(key, identity) != identity:
+                    raise ValueError(f"conflicting versions or files for {key}, assign separate keys")
+                excerpt = context.get("quote", excerpt)
+            evidence.setdefault(key, []).append(excerpt)
+            origin.setdefault(key, []).append(record)
+        items.append({
+            "id": sha256(text.encode("utf-8")).hexdigest()[:24], "claim": group[0]["claim"],
+            "scope": f"{file}: {sentence}", "cites": list(dict.fromkeys(keys)),
+            "records": {k: "\n".join(v) for k, v in evidence.items()}, "origins": origin,
+        })
+    issues = sorted({f["kind"] for f in findings if not f.get("prompt") and f["kind"] != "credited"})
+    document = {"items": items, "open_ledger_issues": issues}
+    with Path(path).open("x", encoding="utf-8") as f:
+        json.dump(document, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--base-dir", default=".")
@@ -312,6 +359,10 @@ def main(argv=None):
                     help="a ledger; give it more than once (the text's ledger, a supplement's), and the rows are read together")
     ap.add_argument("--also-file", action="append", default=[], metavar="FILE",
                     help="a manuscript file outside --base-dir to read too (a supplement at the repository root)")
+    ap.add_argument("--source-context", action="store_true",
+                    help="pin literal excerpts and bounded local context under --base-dir in --evidence-out")
+    ap.add_argument("--evidence-out", metavar="NEW_FILE",
+                    help="write a fresh local evidence bundle for audit-evidence.py (never overwrite)")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--pairs", action="store_true", help="print claim/snippet pairs for reading")
     ap.add_argument("--allow-empty", action="store_true")
@@ -326,6 +377,8 @@ def main(argv=None):
     ap.add_argument("--names", action="append", default=[], metavar="FILE",
                     help="name<TAB>key lines: works whose mentions with no \\cite are listed")
     a = ap.parse_args(argv)
+    if a.source_context and not a.evidence_out:
+        ap.error("--source-context requires --evidence-out")
     base = Path(a.base_dir).expanduser().resolve()
     ledger_paths = [Path(x).expanduser().resolve() for x in a.ledger]
     ledger_path = ledger_paths[0]
@@ -349,6 +402,9 @@ def main(argv=None):
     before = sentences_at_ref(base, a.gate_since, a.also_file) if a.gate_since else None
     before_all = sentences_at_ref(base, a.gate_since, a.also_file, every=True) if a.gate_since else None
 
+    cache = {}
+    if a.source_context:
+        from awt_context import locate
     for row in rows:
         loc = f"{row['_ledger'].name}:{row['line']}"
         claim_n = norm(row["claim"])
@@ -356,20 +412,29 @@ def main(argv=None):
         if not bound:
             findings.append({"kind": "claim-not-in-manuscript", "location": loc, "cite_key": row["cite_key"],
                              "detail": f"the ledger's claim is not a sentence in the manuscript: {row['claim'][:90]}"})
-        elif row["cite_key"] not in {k for _, _, keys in bound for k in keys}:
+        elif not any(row["cite_key"] in keys for _, _, keys in bound):
             findings.append({"kind": "key-not-in-claim-sentence", "location": loc, "cite_key": row["cite_key"],
                              "detail": f"the bound sentence does not cite {row['cite_key']}"})
-        source = (base / row["source_file"]) if not Path(row["source_file"]).is_absolute() else Path(row["source_file"])
-        if not source.is_file():
-            source = row["_ledger"].parent / row["source_file"]
-        if not source.is_file():
-            findings.append({"kind": "source-file-missing", "location": loc, "cite_key": row["cite_key"],
-                             "detail": f"archived source not found: {row['source_file']}"})
+        elif any(row["cite_key"] not in keys for _, _, keys in bound):
+            findings.append({"kind": "ambiguous-claim-binding", "location": loc, "cite_key": row["cite_key"],
+                             "detail": "the same excerpt occurs with different citations; bind a longer claim or review each occurrence"})
+        if a.source_context:
+            context = row["_context"] = locate(base, row, cache)
+            if "quote" not in context:
+                findings.append({"kind": "source-location-unresolved", "location": loc, "cite_key": row["cite_key"],
+                                 "detail": f"source passage requires review ({context['status']})"})
         else:
-            text = norm(source.read_text(encoding="utf-8", errors="replace"))
-            if norm(row["snippet"]) not in text:
-                findings.append({"kind": "snippet-not-in-source", "location": loc, "cite_key": row["cite_key"],
-                                 "detail": f'"{row["snippet"][:90]}" is not verbatim in {row["source_file"]}'})
+            source = (base / row["source_file"]) if not Path(row["source_file"]).is_absolute() else Path(row["source_file"])
+            if not source.is_file():
+                source = row["_ledger"].parent / row["source_file"]
+            if not source.is_file():
+                findings.append({"kind": "source-file-missing", "location": loc, "cite_key": row["cite_key"],
+                                 "detail": f"archived source not found: {row['source_file']}"})
+            else:
+                text = norm(source.read_text(encoding="utf-8", errors="replace"))
+                if norm(row["snippet"]) not in text:
+                    findings.append({"kind": "snippet-not-in-source", "location": loc, "cite_key": row["cite_key"],
+                                     "detail": f'"{row["snippet"][:90]}" is not verbatim in {row["source_file"]}'})
         if NEGATIVE.search(row["claim"]) and row["level"] != "fulltext":
             findings.append({"kind": "negative-claim-without-fulltext", "location": loc, "cite_key": row["cite_key"],
                              "detail": f"a negative claim recorded against level={row['level']}; read the full text or scope the sentence to what was read"})
@@ -471,7 +536,7 @@ def main(argv=None):
         gate = {"since": a.gate_since, "new_citing_sentences": len(added),
                 "credits_file": a.credits, "credits": {k: v for k, v in sorted(credits.items())}}
 
-    hard_kinds = {"snippet-not-in-source", "claim-not-in-manuscript", "key-not-in-claim-sentence",
+    hard_kinds = {"source-location-unresolved", "ambiguous-claim-binding", "snippet-not-in-source", "claim-not-in-manuscript", "key-not-in-claim-sentence",
                   "source-file-missing", "negative-claim-without-fulltext",
                   "new-assertion-unledgered", "new-citation-unaccounted",
                   "credit-outside-its-procedure", "unread-high-risk", "unledgered-negative-claim",
@@ -506,6 +571,12 @@ def main(argv=None):
             "coverage": "unledgered-assertion uses a reporting-verb heuristic, so it both misses claims phrased without one and flags some credit lines",
         },
     }
+    if a.evidence_out:
+        try:
+            export_evidence(a.evidence_out, rows, sentences, findings)
+        except (OSError, ValueError) as exc:
+            print(f"EVIDENCE_EXPORT: {exc}", file=sys.stderr)
+            return 2
     if a.json:
         print(json.dumps(payload, indent=2, ensure_ascii=False))
     else:
@@ -519,7 +590,7 @@ def main(argv=None):
         if gate:
             print(f"gate: {gate['new_citing_sentences']} citing sentence(s) new since {gate['since']}"
                   f"; {len(gate['credits'])} key(s) accepted as credits")
-        for kind in ["new-assertion-unledgered", "new-citation-unaccounted", "credit-outside-its-procedure",
+        for kind in ["source-location-unresolved", "ambiguous-claim-binding", "new-assertion-unledgered", "new-citation-unaccounted", "credit-outside-its-procedure",
                      "unread-high-risk", "unledgered-negative-claim", "uncited-literature-claim",
                      "named-work-without-cite", "recheck-same-key", "snippet-not-in-source", "claim-not-in-manuscript", "key-not-in-claim-sentence",
                      "source-file-missing", "negative-claim-without-fulltext", "unledgered-assertion",

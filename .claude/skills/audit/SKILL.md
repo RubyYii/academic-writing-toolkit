@@ -168,6 +168,67 @@ writes nothing. Nothing to examine exits 2.
    a reader can judge what the audit does not: whether a claim says more than
    its snippet.
 
+   **G.1. Reconcile the actual wording and the evidence before accepting edits**
+
+   For a claim with disputed evidence, numerical results, or competing versions,
+   add `--evidence-out bundle.json` to the command above. Use a new file and keep
+   unresolved ledger findings visible. For direct quotations with local UTF-8 sources, add
+   `--source-context` to `--evidence-out` and inspect the precise source locations, title, units,
+   neighbouring text and unresolved passages. Use the optional number-ledger `unit` column
+   for literal unit checks. Keep hard findings visible when grouping coverage reminders.
+   When the author has a trusted baseline and wants a revision comparison, use
+   --freeze-anchors on that version and --check-anchors on the new draft. Report changed
+   numeric positions separately from unlocated or reworded passages. Never freeze a
+   disputed revision as its own reference.
+   Read the [local review protocol](references/evidence-review.md).
+   Preserve the actual cited keys. Collect the writer's verdict independently of
+   any second reader and request a fresh check of the final wording when needed.
+
+   ```
+   python3 .claude/skills/audit/scripts/audit-evidence.py --bundle bundle.json --primary primary.json
+   ```
+
+   For two-stage review, also supply `--independent independent.json --review review.json --require-both`.
+   Report which checks ran. An unresolved disagreement, a stale response or a missing
+   reviewer must never be reported as a completed independent check. Resolve by
+   inspecting original records. This command sends no text outside the workspace.
+   Use external reviewers only when authorised. Preserve all existing review gates.
+
+   **G.2. Preserve scientific contributions during revision (optional)**
+
+   For a source-led revision with independent evidence, follow
+   [the contribution review](references/contributions.md). First ask a separate
+   reader for distinct contributions and limits, without the draft. Use
+   `scripts/audit-contributions.py prepare`, `plan` and `check` to bind each
+   proposal to a final passage and its evidence, or record the reason for
+   declining it. Confirm the actual paper-level contribution separately from
+   the headline, local example and numerical result. Review omissions against
+   the original source. Keep all existing ledger findings open. A linked
+   passage alone is not scientific approval. The command makes no model calls
+   and never edits the manuscript.
+
+   **Independent evidence after editing (optional)**
+
+   Use [meaning review](references/meaning-review.md) and audit-meaning-review.py to separate important omissions from optional details. Let the editor choose where to repair them and independently check the evidence for each final clause. Keep unresolved text separate from checked rows.
+   For a completed first pass, use [local final review](references/local-final.md) and audit-local-final.py. Check all inherited statements. Keep supported wording, repair its evidence separately and surface disputed changes for the author.
+
+   **Reader-triggered second review (optional)**
+
+   See [reader repair](references/reader-repair.md) for independent checks of omitted findings, editorial placement, and length warnings. Use audit-reader-repair.py only after a draft exists. Retain author control.
+
+   **Post-draft review (optional)**
+
+   After an independent draft exists, follow [bounded post-draft review](references/postreview.md) to investigate missing core findings and propose local changes. Use audit-postreview.py. Inspect each source and retain the original manuscript.
+
+   **G.3. Compound contributions and qualifier evidence (optional)**
+
+   Follow [the relation review](references/relations.md) on a difficult
+   multi-finding revision. Use audit-relations.py to prepare independent
+   reading, compare one or two readers with a source-bound draft, retrieve
+   definitions and audit each indispensable part of a claim against the
+   final wording. Preserve dissent and check alternative sources manually.
+   Never treat an automatic hit, model vote or a linked phrase as proof.
+
    **F. Citation fidelity — does the citing sentence match its source?**
 
    ```

@@ -35,6 +35,20 @@ jobs:
         run: |
           node scripts/setup.mjs doctor
           git diff --exit-code
+      - name: Multilingual audit and evidence reconciliation
+        run: python -B -X utf8 scripts/test-evidence.py
+      - name: Contribution handoff tests
+        run: python -B -X utf8 scripts/test-contributions.py
+      - name: Compound relation tests
+        run: python -B -X utf8 scripts/test-relations.py
+      - name: Post-draft repair tests
+        run: python -B -X utf8 scripts/test-postreview.py
+      - name: Reader repair tests
+        run: python -B -X utf8 scripts/test-reader-repair.py
+      - name: Independent meaning review tests
+        run: python -B -X utf8 scripts/test-meaning-review.py
+      - name: Local final review tests
+        run: python -B -X utf8 scripts/test-local-final.py
       - name: Catalogue truth, the notes contract, the fidelity audit and the workspace scaffold
         run: node --test scripts/test-catalogue.mjs scripts/test-notes-lint.mjs scripts/test-citation-fidelity.mjs scripts/test-number-ledger.mjs scripts/test-scaffold.mjs
   global-skills:
