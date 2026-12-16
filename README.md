@@ -1,3 +1,5 @@
+> **AWT 2.5 research candidate** · [合作试用与反馈说明](CANDIDATE.md) · [研究技能](.agents/skills/awt-research/SKILL.md)
+
 <p align="center">
   <img src="docs/assets/readme/awt-readme-hero.svg" alt="Academic Writing Toolkit — write with agents, keep the argument yours" width="100%">
 </p>
