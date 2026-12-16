@@ -1,11 +1,11 @@
-"""AWT 2.4. Pure functions for research assistance and claim provenance.
+"""AWT 2.5. Pure functions for research assistance and claim provenance.
 Use UTF-8 JSON. A case contains task and records {id: {body, location?}}.
 No network, manuscript writes, automatic semantic approval or figure dependencies.
 """
 import argparse, hashlib, json, re, sys, unicodedata
 from pathlib import Path
 from decimal import Decimal, localcontext
-VERSION='2.4'
+VERSION='2.5'
 def canonical(x):
  return json.dumps(x,ensure_ascii=False,separators=(',',':'),sort_keys=True)
 def token(x):
@@ -34,6 +34,7 @@ def claims(doc):
 def norm(s):
  return ' '.join(unicodedata.normalize('NFC',s).split())
 def numbers(s):
+ s=re.sub(r'(?<=\d)·(?=\d)', '.',s)
  return {v.replace(',','') for v in re.findall(r'(?<![\d.])[−+-]?\d+(?:,\d{3})*(?:\.\d+)?%?',s)}
 def inspect(case,doc):
  rec=records(case);rows=[]
@@ -117,9 +118,10 @@ def arriving(case):
 def challenge(case,first):
  tr=inspect(case,first);arriving(case)
  hints={x['id']:x['check']for x in tr['claims']if x['check']}
- policy='只纠正给定论断，gain 为 null。' if case.get('corrections_only') else rule('发现增量')+'\n在 gain 中独立指出应补的实质发现，若有 new_records 须至少用其中一条；没有增量给 null。不要为追加信息把旧句判为错误。'
- return rule('纠错')+'\n'+policy+'\n'+rule('证据边界')+'\n只回 JSON {"issues":[{"id":"1.1","kind":"fact","evidence":["E001"],"why":"错误和直接依据"}],"gain":{"evidence":["E005"],"why":"原稿遗漏的发现和它改变的选择"}}。原文正确时 issues 为空数组，编号最多一次。错引用 cite，失实或越界用 fact。定位提示仅供参考。\n'+canonical(dict(case=case,draft=claims(first),hints=hints))
-def screen(case,raw):
+ policy='只纠正给定论断，gain 为 null。' if case.get('corrections_only') else rule('发现增量')+'\n原稿准确也可给独立发现，注明依赖替换的旧建议编号，没有依赖填空数组。没有增量给 null。'
+ schema='{"issues":[{"id":"1.1","kind":"action","evidence":["E005"],"why":"原有行动为何已过时","settled":"哪个选择已有答案","retain":"哪项验证仍须做及理由，或为何无需重复"}],"gain":{"evidence":["E005"],"why":"有据新发现和具体取舍","depends":[]}}'
+ return rule('纠错')+'\n'+rule('更新决定')+'\n'+policy+'\n'+rule('证据边界')+'\n只回 JSON '+schema+'。issues 只列需改的编号，每个最多一次。单纯引文错误用 cite，事实错误用 fact，过时的建议用 action，只有 action 需要 settled 和 retain。若有补交记录，action 与 gain 必须各自指出直接支撑的新记录。不要将已解决的请求留给下一轮。理由简短，用中文引号。无需修改时 issues 为空数组。\n'+canonical(dict(case=case,draft=claims(first),hints=hints))
+def screen(case,raw,issues):
  if raw is None:return None,''
  try:
   need(not case.get('corrections_only'),'本次仅纠错')
@@ -128,7 +130,9 @@ def screen(case,raw):
   need(isinstance(ids,list)and ids and all(string(z)and z in records(case)for z in ids),'增量依据无效')
   expected=arriving(case)
   need(not expected or expected.intersection(ids),'缺少新增记录')
-  return dict(evidence=ids,why=raw['why']),''
+  deps=raw.get('depends',[])
+  need(isinstance(deps,list)and all(string(k)and k in issues and issues[k]['kind']!='cite'for k in deps)and len(set(deps))==len(deps),'补充依赖的修订未绑定')
+  return dict(evidence=ids,why=raw['why'],depends=deps),''
  except ValueError as ex:return None,str(ex)
 def bind(case,first,review):
  r=records(case); unit=claims(first)
@@ -137,12 +141,16 @@ def bind(case,first,review):
  for v in review['issues']:
   need(isinstance(v,dict)and v.get('id')in unit and v['id']not in seen,'unknown or repeated claim')
   seen.add(v['id'])
-  need(v.get('kind')in ('fact','cite')and string(v.get('why')),'diagnosis required')
+  need(v.get('kind')in ('fact','cite','action')and string(v.get('why')),'diagnosis required')
   ids=v.get('evidence')
   need(isinstance(ids,list)and ids and all(k in r for k in ids),'missing evidence')
   issues[v['id']]={k:v[k]for k in ('kind','evidence','why')}
+  if v['kind']=='action':
+   need(all(string(v.get(q))for q in ['settled','retain']),'行动变更需明确可定事项与保留的检验')
+   need(not arriving(case)or arriving(case).intersection(ids),'行动变化必须有新增依据')
+   issues[v['id']].update(settled=v['settled'],retain=v['retain'])
  arriving(case)
- raw=review.get('gain');gain,problem=screen(case,raw)
+ raw=review.get('gain');gain,problem=screen(case,raw,issues)
  payload=dict(issues=issues,gain=gain,submitted=raw,problem=problem)
  return dict(payload,fingerprint=token([case,first,payload]))
 def checked(case,first,audit):
@@ -155,7 +163,7 @@ def revise(case,first,audit):
  option='本次没有可补充的提议，addition 必须为 null。'
  if audit['gain']:
   option=rule('发现增量')+'\n独立核查 gain。若能成立，在 addition 中给出一条可直接接在正文末尾的补充，明确证据及具体取舍。不要重复前文。使用 gain 认可的补交依据，可以再引原记录。无需修改旧句才能补充，若未确认或已在 edits 说明则为 null。'
- return rule('独立复核')+'\n'+rule('证据边界')+'\n'+option+'\n只交 JSON {"edits":[{"id":"1.1","say":"完整修正句。","cite":["E001|four consecutive source words"],"why":"实质错误及纠正依据"}],"addition":{"say":"新证据支持的判断和该怎么做。","cite":["E005|four consecutive source words"],"why":"独立验证的原始依据及合理范围"}}。edits 只能处理 issues 中的编号，每个编号一次，无需改就给空数组。cite 问题只改出处。短引需逐字定位。正文不写流程、编号或标题，数字尽量照原文，少用额外换算。一次补充约100字以内。\n'+canonical(dict(case=case,draft=claims(first),issues=issues,gain=audit['gain']))
+ return rule('更新决定')+'\n'+rule('独立复核')+'\n'+rule('证据边界')+'\n'+option+'\n只交 JSON {"edits":[{"id":"1.1","say":"完整修正句。","cite":["E001|four consecutive source words"],"why":"直接依据与行动边界"}],"addition":{"say":"新证据支持的判断和该怎么做。","cite":["E005|four consecutive source words"],"why":"独立验证的原始依据及合理范围"}}。edits 只能处理 issues 中的编号，每个编号一次，无需改就给空数组。cite 问题只改出处。短引需逐字定位。正文不写流程、编号或标题，数字尽量照原文，少用额外换算。action 只能替换过时的行动建议，保留句中成立的事实，明确现在的选择及仍有必要的最小对照。依赖更改的补充只在对应旧句已改时提交。连读新旧句，检查它们能否同时执行。每句出现的数字都要引用包含该数值的记录，包括旧记录。避免抄录冗长数字。理由简短，JSON 值内用中文引号。\n'+canonical(dict(case=case,draft=claims(first),issues=issues,gain=audit['gain']))
 def seal(audit,opinion):
  need(isinstance(opinion,dict) and isinstance(opinion.get('edits'),list),'edits must be a list')
  return dict(binding=token(audit),edits=opinion['edits'],addition=opinion.get('addition'))
@@ -177,6 +185,10 @@ def unverified(s,before,refs,records):
   return m[0][:-len(c)]+' '
  masked=re.sub(pattern,check,masked)
  return numbers(masked)-numbers(before)-numbers(' '.join(bodies))
+def broad_waiver(s):
+ # Surface obvious blanket waivers only. Entailment is still a reviewer judgement.
+ return bool(re.search(r'(?:取消|跳过|省去|停止)(?:后续|其余|其他)?(?:一切|所有|全部)(?:的)?(?:复核|验证|核查|检验|复测|比较)|(?:无需|不用|不必)(?:再)?(?:做|进行)?任何(?:验证|核查|检验|复测|比较)',s))
+
 def resolve(case,first,audit,proposal):
  import copy
  issues=checked(case,first,audit)
@@ -200,10 +212,14 @@ def resolve(case,first,audit,proposal):
    need(refs and set(issue['evidence']).intersection(z for z,q in refs),'修订和核查缺少共同依据')
    for z,q in refs:
     need(z in recs and len(norm(q))>=4 and norm(q)in norm(recs[z]['body']),'修订引文未在原记录中定位')
-   if issue['kind']=='fact':
-    need(norm(s)!=norm(before[k][0]),'标记为事实错误，未实际修订')
-    fresh=unverified(s,before[k][0],refs,recs)
-    need(not fresh,'新数值未在引用的记录中出现，需先复算')
+   # Even inherited numbers must keep their evidence when changing citations.
+   need(not unverified(s,'',refs,recs),'改后数字缺少直接依据，请保留原引文或单独复算')
+   if issue['kind']=='action':
+    arrived=arriving(case)
+    need(not arrived or arrived.intersection(issue['evidence']).intersection(z for z,_ in refs),'修订没有引用核查确认的补交记录')
+    need(not broad_waiver(s),'行动建议超出已验证范围')
+   if issue['kind'] in ('fact','action'):
+    need(norm(s)!=norm(before[k][0]),'标记为修订但没有变化')
     def strong(x):
      return set(re.findall(r'必然|唯一原因|无一例外|完全排除|决定性证明|百分之百|毫无疑问',x))
     need(not (strong(s)-strong(before[k][0])),'新增确定性用语待核')
@@ -219,7 +235,9 @@ def resolve(case,first,audit,proposal):
   try:
    need(gain is not None and not case.get('corrections_only'),'未经核查的增量')
    need(isinstance(choice,dict)and string(choice.get('say'))and string(choice.get('why')),'补充需要有效正文和理由')
+   need(set(gain['depends'])<=set(applied),'补充所依赖的旧建议尚未改妥')
    extra_text=choice['say'].strip()
+   need(not broad_waiver(extra_text),'不能笼统取消验证')
    need(norm(extra_text)not in {norm(s)for s,_ in after.values()},'重复原稿')
    cites=pairs(choice.get('cite'))
    evidence=set(gain['evidence'])
@@ -235,9 +253,13 @@ def resolve(case,first,audit,proposal):
    extra=dict(state='blocked',id=None,reason=str(ex))
  trace=compare(case,first,dst)
  for row in trace['after']['claims']:
-  if any(loc['offset']<0 for loc in row['locators']):
+  if not row['locators'] or any(loc['offset']<0 or len(norm(loc['quote']))<4 for loc in row['locators']):
    pending.setdefault(row['id'],'原引文未定位，不作确认')
+  elif unverified(row['text'],'',claims(dst)[row['id']][1],recs):
+   pending.setdefault(row['id'],'保留原说法，数字待复算或补引')
+ actions={k:dict(settled=v['settled'],retain=v['retain'],applied=k in applied) for k,v in issues.items()if v['kind']=='action'}
  return dict(draft=dst,addition=extra,applied=applied,pending=pending,rejected=rejected,
+             actions=actions,recheck_combination=bool(pending or rejected or extra['state']=='blocked'),
              protected=[k for k in before if k not in issues],audit_hash=token(audit),
              trace=trace,semantic_approval=False)
 def compare(case,first,last):
@@ -272,4 +294,5 @@ def main():
   print(res if isinstance(res,str)else json.dumps(res,ensure_ascii=False,indent=2))
  except (OSError,ValueError,TypeError,KeyError,AttributeError,ArithmeticError)as ex:p.error(str(ex))
 if __name__=='__main__':main()
+
 

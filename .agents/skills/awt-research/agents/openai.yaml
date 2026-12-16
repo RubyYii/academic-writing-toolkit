@@ -1,4 +1,4 @@
 interface:
-  display_name: "AWT 2.4 Research"
-  short_description: "Review corrections and new research insights separately"
-  default_prompt: "Use $awt-research to check my claims, preserve sound results, and show how the added evidence changes my next decision."
+  display_name: "AWT 2.5 研究判断"
+  short_description: "从零散记录发现价值，区分可以改变的决定与仍须保留的验证"
+  default_prompt: "用 $awt-research 复核新材料。保留可靠发现，指出可改变的决定和仍要做的检验。"
