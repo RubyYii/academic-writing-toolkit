@@ -1,4 +1,4 @@
 interface:
-  display_name: "AWT 2.3 Research"
-  short_description: "Find research value and correct only verified local errors"
-  default_prompt: "Use $awt-research with my notes to find a useful overlooked insight. Verify the key evidence and preserve correct claims."
+  display_name: "AWT 2.4 Research"
+  short_description: "Review corrections and new research insights separately"
+  default_prompt: "Use $awt-research to check my claims, preserve sound results, and show how the added evidence changes my next decision."
