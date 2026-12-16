@@ -1,12 +1,7 @@
-# AWT 2.1
+# AWT 2.2 · 独立研究候选
 
-This local candidate preserves the R6 writing and review tools on top of revision `7a99bacb6142bb09a13333685a5bbe95a4595188`. The 31 files in the evaluated overlay are unchanged. Only this note and VERSION were added for the snapshot. The local tag is `awt-candidate-v2.1`. References to upstream releases in the project README retain their original meaning.
+从 AWT 2.1 封存源代码 74a76d4f218135036ce14e20a1a08163808f4a4e 派生。研究协助入口为 [.agents/skills/awt-research/SKILL.md](.agents/skills/awt-research/SKILL.md)。原有核查、写作与阅读代码保留。绘图仍由独立应用负责，本包没有绘图依赖。旧 README 及清单保留各自上游版本语义。旧技能的 Git 链接在 Windows 解压后可能是文本，新入口是真实目录，可单独使用。
 
-The [local final review](.claude/skills/audit/references/local-final.md) requires a first draft, an independent assessment and an editor's proposed changes. The [command](.claude/skills/audit/scripts/audit-local-final.py) inspects these records locally. It does not send material to a model, modify manuscripts or grant approval.
+在已加载候选的工作区用 $awt-research 加问题和已有材料。未加载时可让助手直接读取上述文件后按其协助。若要检查结构化记录，运行 python -B -X utf8 .agents/skills/awt-research/scripts/research.py --help 查看本地只读接口。
 
-The R6 evaluation tested short Chinese scientific summaries, using 12 papers in two reader settings. It supports protecting existing wording and checking inherited evidence. An initial assessment can still overlook a missing comparison, an unsupported relation or an omitted contribution. Read the full study before interpreting any scores. No public release, installation or deployment is implied by this snapshot.
-
-The original R6 evaluation archive includes its own reproducible inputs, outputs and file list.
-
-- R6 SHA256.json SHA-256 `c6c6c2caeca57810a59c14a2baccaeb3508870b2925adcf0280a26876226c3e6`
-- R6 candidate.zip SHA-256 `d01c3b080fa805ec911b134e6622f896af3ea23e7750cb0b64c1cc2c9be8a980`
+这是候选版本，没有替换全局安装。自查会提供可追溯的定位和疑点，不作自动批准。

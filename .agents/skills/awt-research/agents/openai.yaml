@@ -1,0 +1,4 @@
+interface:
+  display_name: "AWT 2.2 Research"
+  short_description: "Find consequential research insights and verify key claims"
+  default_prompt: "Use $awt-research to examine my research notes, identify what changes the decision and check it against the evidence."
